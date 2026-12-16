@@ -2,6 +2,7 @@
 #define SYNC_UPDATED_PATHS_SYSTEM_UTILS_H_
 
 #include "Sim/Path/QTPFS/Registry.h"
+#include "System/Sync/ReadOnlyTrace.h"
 
 namespace QTPFS {
 
@@ -39,6 +40,7 @@ namespace QTPFS {
 			if (path != nullptr) {
 				if (search->PathWasFound()) {
 					completePath(pathEntity, path);
+					ReadOnlyTrace::OnQtpfsPath(path, true, search->rawPathCheck ? ReadOnlyTrace::QTPFS_RAW : (search->doPartialSearch ? ReadOnlyTrace::QTPFS_PARTIAL : ReadOnlyTrace::QTPFS_FULL));
 					// LOG("%s: %x - path found", __func__, entt::to_integral(pathEntity));
 				} else {
 					if (search->rawPathCheck) {
@@ -65,6 +67,7 @@ namespace QTPFS {
 						// being stuck inside something.
 						path->SetBoundingBox();
 						completePath(pathEntity, path);
+						ReadOnlyTrace::OnQtpfsPath(path, false, ReadOnlyTrace::QTPFS_FAILED);
 					}
 				}
 			}

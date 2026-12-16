@@ -4,9 +4,11 @@
 #define _GLOBAL_RNG_H
 
 #include <limits>
+#include <source_location>
 
 #include "lib/streflop/streflop_cond.h"
 #include "System/float3.h"
+#include "System/Sync/ReadOnlyTrace.h"
 
 #if defined(SYNCCHECK) && defined(DEBUG)
 #include <cassert>
@@ -116,8 +118,8 @@ public:
 	inline void AssureSyncedness() const {}
 	#endif
 
-	void Seed(rng_val_type seed) { SetSeed(seed); }
-	void SetSeed(rng_val_type seed, bool init = false) {
+	void Seed(rng_val_type seed, std::source_location loc = std::source_location::current()) { SetSeed(seed, false, loc); }
+	void SetSeed(rng_val_type seed, bool init = false, std::source_location loc = std::source_location::current()) {
 		AssureSyncedness();
 		// use address of this object as sequence-id for unsynced RNG, modern systems have ASLR
 		if (init) {
@@ -126,6 +128,9 @@ public:
 		} else {
 			gen.seed(lastSeed = seed, static_cast<rng_val_type>(size_t(this)) * (1 - synced) + RNG::def_seq * synced);
 		}
+		if constexpr (synced) {
+			ReadOnlyTrace::OnRngSeed(seed, init, gen.state(), loc);
+		}
 	}
 
 	rng_val_type GetInitSeed() const { AssureSyncedness(); return initSeed; }
@@ -133,28 +138,42 @@ public:
 	rng_val_type GetGenState() const { AssureSyncedness(); return (gen.state()); }
 
 	// needed for std::{random_}shuffle
-	rng_res_type operator()(              ) { AssureSyncedness(); return (this->*gnext )( ); }
-	rng_res_type operator()(rng_res_type N) { AssureSyncedness(); return (this->*gbnext)(N); }
+	rng_res_type operator()(              std::source_location loc = std::source_location::current()) {
+		AssureSyncedness();
+		const rng_res_type r = (this->*gnext )();
+		if constexpr (synced) {
+			ReadOnlyTrace::OnRngDraw(0, r, gen.state(), loc);
+		}
+		return r;
+	}
+	rng_res_type operator()(rng_res_type N, std::source_location loc = std::source_location::current()) {
+		AssureSyncedness();
+		const rng_res_type r = (this->*gbnext)(N);
+		if constexpr (synced) {
+			ReadOnlyTrace::OnRngDraw(N, r, gen.state(), loc);
+		}
+		return r;
+	}
 
 	static constexpr rng_res_type  min() { return RNG::min_res; }
 	static constexpr rng_res_type  max() { return RNG::max_res; }
 	static constexpr rng_res_type ndig() { return std::numeric_limits<float>::digits; }
 
 	// [0, N)
-	rng_res_type NextInt(rng_res_type N = max()) { return ((*this)(N)); }
+	rng_res_type NextInt(rng_res_type N = max(), std::source_location loc = std::source_location::current()) { return ((*this)(N, loc)); }
 
-	float NextFloat() { return (NextFloat01(1 << ndig())); }
-	float NextFloat01(rng_res_type N) { return static_cast<float>(NextInt(N)) / N; } // [0,1) rounded to multiple of 1/N
-	float NextFloat24() { return math::ldexp(static_cast<float>(NextInt(1 << ndig())), -ndig()); } // [0,1) rounded to multiple of 1/(2^#digits)
+	float NextFloat(std::source_location loc = std::source_location::current()) { return (NextFloat01(1 << ndig(), loc)); }
+	float NextFloat01(rng_res_type N, std::source_location loc = std::source_location::current()) { return static_cast<float>(NextInt(N, loc)) / N; } // [0,1) rounded to multiple of 1/N
+	float NextFloat24(std::source_location loc = std::source_location::current()) { return math::ldexp(static_cast<float>(NextInt(1 << ndig(), loc)), -ndig()); } // [0,1) rounded to multiple of 1/(2^#digits)
 
-	float3 NextVector2D() { return (NextVector(0.0f)); }
-	float3 NextVector(float y = 1.0f) {
+	float3 NextVector2D(std::source_location loc = std::source_location::current()) { return (NextVector(0.0f, loc)); }
+	float3 NextVector(float y = 1.0f, std::source_location loc = std::source_location::current()) {
 		float3 ret;
 
 		do {
-			ret.x = (NextFloat() * 2.0f - 1.0f);
-			ret.y = (NextFloat() * 2.0f - 1.0f) * y;
-			ret.z = (NextFloat() * 2.0f - 1.0f);
+			ret.x = (NextFloat(loc) * 2.0f - 1.0f);
+			ret.y = (NextFloat(loc) * 2.0f - 1.0f) * y;
+			ret.z = (NextFloat(loc) * 2.0f - 1.0f);
 		} while (ret.SqLength() > 1.0f);
 
 		return ret;

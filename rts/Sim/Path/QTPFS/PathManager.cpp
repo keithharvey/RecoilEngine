@@ -51,6 +51,7 @@
 #include "Registry.h"
 
 #include <assert.h>
+#include "System/Sync/ReadOnlyTrace.h"
 #include "System/Misc/TracyDefs.h"
 
 #ifdef GetTempPath
@@ -1780,6 +1781,17 @@ unsigned int QTPFS::PathManager::RequestPath(
 	// if (object != nullptr && 30809 == object->id)
 	// 	LOG("%s: RequestPath (%d).", __func__, returnPathId);
 
+	if (synced && !immediateResult && returnPathId != 0) {
+		ReadOnlyTrace::OnQtpfsRequest(
+			object,
+			returnPathId,
+			moveDef ? moveDef->pathType : -1,
+			radius,
+			sourcePoint.x, sourcePoint.z,
+			targetPoint.x, targetPoint.z
+		);
+	}
+
 	if (immediateResult && returnPathId != 0) {
 		// Immediate searches are occurring at the same time as background searches. It is absolutely critical that they
 		// do not have an owner otherwise InitializeSearch will attempt to share paths with the background searches,
@@ -1832,7 +1844,11 @@ unsigned int QTPFS::PathManager::ExecuteImmediateSearch(unsigned int pathId){
 			if (pathSearch.PathWasFound()) {
 				externalRegistry.remove<PathIsTemp>(pathEntity);
 				externalRegistry.remove<PathIsDirty>(pathEntity);
+				if (path->IsSynced())
+					ReadOnlyTrace::OnQtpfsPath(path, true, ReadOnlyTrace::QTPFS_IMMEDIATE);
 			} else {
+				if (path->IsSynced())
+					ReadOnlyTrace::OnQtpfsPath(path, false, ReadOnlyTrace::QTPFS_IMMEDIATE);
 				pathId = 0;
 			}
 		}

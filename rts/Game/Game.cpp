@@ -131,6 +131,7 @@
 #include "System/Sound/ISound.h"
 #include "System/Sound/ISoundChannels.h"
 #include "System/Sync/DumpState.h"
+#include "System/Sync/ReadOnlyTrace.h"
 #include "System/TimeProfiler.h"
 #include "System/LoadLock.h"
 
@@ -1837,6 +1838,7 @@ void CGame::SimFrame() {
 
 	// useful for desync-debugging (enter instead of -1 start & end frame of the range you want to debug)
 	DumpState(-1, -1, 1, std::nullopt);
+	ReadOnlyTrace::OnSimFrameEnd();
 
 	ASSERT_SYNCED(gsRNG.GetGenState());
 	LEAVE_SYNCED_CODE();

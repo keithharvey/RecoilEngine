@@ -628,7 +628,21 @@ static uint32_t WriteWeapons(TraceFiles& s, int frame, const CUnit* u)
 		PutU16(rec + 12, flags);
 
 		std::array<uint8_t, TraceFiles::WPN_RECORD>& last = cache.slots[i];
-		const bool same = continuous && std::memcmp(rec + 12, last.data() + 12, TraceFiles::WPN_RECORD - 12) == 0;
+		bool same = false;
+		if (continuous) {
+			uint8_t predicted[12];
+			for (int k = 0; k < 3; ++k) {
+				float e = 0.0f;
+				float a = 0.0f;
+				std::memcpy(&e, last.data() + 40 + 4 * k, 4);
+				std::memcpy(&a, last.data() + 52 + 4 * k, 4);
+				PutF32(predicted + 4 * k, e + a);
+			}
+			const bool errAdvanced = std::memcmp(rec + 40, predicted, 12) == 0;
+			same = std::memcmp(rec + 12, last.data() + 12, 28) == 0
+				&& errAdvanced
+				&& std::memcmp(rec + 52, last.data() + 52, TraceFiles::WPN_RECORD - 52) == 0;
+		}
 		std::memcpy(last.data(), rec, TraceFiles::WPN_RECORD);
 		if (same)
 			continue;

@@ -2,6 +2,7 @@
 
 #include "ReadOnlyTrace.h"
 
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,10 +12,16 @@
 
 #include "Sim/Misc/GlobalSynced.h"
 #include "Sim/MoveTypes/GroundMoveType.h"
+#include "Sim/MoveTypes/HoverAirMoveType.h"
+#include "Sim/MoveTypes/StrafeAirMoveType.h"
 #include "Sim/Objects/SolidObject.h"
 #include "Sim/Path/QTPFS/Path.h"
 #include "Sim/Units/Unit.h"
 #include "Sim/Units/UnitHandler.h"
+#include "Sim/Weapons/BombDropper.h"
+#include "Sim/Weapons/Cannon.h"
+#include "Sim/Weapons/Weapon.h"
+#include "Sim/Weapons/WeaponDef.h"
 
 namespace ReadOnlyTrace {
 namespace {
@@ -154,12 +161,18 @@ struct TraceFiles
 	FILE* rngFp = nullptr;
 	FILE* qtpfsFp = nullptr;
 	FILE* gmtFp = nullptr;
+	FILE* airFp = nullptr;
+	FILE* wpnFp = nullptr;
 	std::vector<char> rngBuf;
 	std::vector<char> qtpfsBuf;
 	std::vector<char> gmtBuf;
+	std::vector<char> airBuf;
+	std::vector<char> wpnBuf;
 	WindowFilter rngWin;
 	WindowFilter qtpfsWin;
 	WindowFilter gmtWin;
+	WindowFilter airWin;
+	WindowFilter wpnWin;
 	uint64_t rngSeq = 0;
 	uint64_t lastGenState = 0;
 	uint64_t lastEmittedSeq = 0;
@@ -167,6 +180,15 @@ struct TraceFiles
 	bool hasEmittedRng = false;
 	uint16_t nextSiteId = 0;
 	std::vector<SiteSlot> siteSlots;
+
+	static constexpr uint32_t AIR_RECORD = 128;
+	static constexpr uint32_t WPN_RECORD = 128;
+
+	struct WeaponCache {
+		int lastFrame = std::numeric_limits<int>::min();
+		std::vector<std::array<uint8_t, WPN_RECORD>> slots;
+	};
+	std::vector<WeaponCache> wpnCache;
 
 	static const char* ResolveWindowEnv(const char* specific, const char* globalSpec)
 	{
@@ -191,6 +213,8 @@ struct TraceFiles
 		rngWin.Parse(ResolveWindowEnv("RECOIL_TRACE_RNG_WINDOW", globalWin));
 		qtpfsWin.Parse(ResolveWindowEnv("RECOIL_TRACE_QTPFS_WINDOW", globalWin));
 		gmtWin.Parse(ResolveWindowEnv("RECOIL_TRACE_GMT_WINDOW", globalWin));
+		airWin.Parse(ResolveWindowEnv("RECOIL_TRACE_AIR_WINDOW", globalWin));
+		wpnWin.Parse(ResolveWindowEnv("RECOIL_TRACE_WPN_WINDOW", globalWin));
 
 		auto openBin = [](const char* envName, FILE*& fp, std::vector<char>& buf, const char magic[8], uint32_t field3) {
 			const char* path = std::getenv(envName);
@@ -207,6 +231,8 @@ struct TraceFiles
 		openBin("RECOIL_TRACE_RNG", rngFp, rngBuf, "RTRNG01", 0u);
 		openBin("RECOIL_TRACE_QTPFS", qtpfsFp, qtpfsBuf, "RTQTP01", 0u);
 		openBin("RECOIL_TRACE_GMT", gmtFp, gmtBuf, "RTGMT01", 64u);
+		openBin("RECOIL_TRACE_AIR", airFp, airBuf, "RTAIR01", AIR_RECORD);
+		openBin("RECOIL_TRACE_WPN", wpnFp, wpnBuf, "RTWPN01", WPN_RECORD);
 
 		if (rngFp != nullptr)
 			siteSlots.resize(SITE_CAP);
@@ -217,6 +243,8 @@ struct TraceFiles
 		if (rngFp != nullptr) { std::fflush(rngFp); std::fclose(rngFp); }
 		if (qtpfsFp != nullptr) { std::fflush(qtpfsFp); std::fclose(qtpfsFp); }
 		if (gmtFp != nullptr) { std::fflush(gmtFp); std::fclose(gmtFp); }
+		if (airFp != nullptr) { std::fflush(airFp); std::fclose(airFp); }
+		if (wpnFp != nullptr) { std::fflush(wpnFp); std::fclose(wpnFp); }
 	}
 
 	uint16_t InternSite(const std::source_location& loc)
@@ -410,54 +438,237 @@ void OnQtpfsRequest(const CSolidObject* owner, unsigned int pathId, int pathType
 	std::fwrite(rec, 1, sizeof(rec), s.qtpfsFp);
 }
 
+namespace {
+
+void PutF3(uint8_t* dst, const float3& v)
+{
+	PutF32(dst, v.x);
+	PutF32(dst + 4, v.y);
+	PutF32(dst + 8, v.z);
+}
+
+} // namespace
+
+struct Access {
+static void WriteGroundMove(TraceFiles& s, int frame, const CUnit* u)
+{
+	const auto* gmt = dynamic_cast<const CGroundMoveType*>(u->moveType);
+	if (gmt == nullptr)
+		return;
+	const uint16_t flags = static_cast<uint16_t>(
+		(gmt->atGoal ? 0x0001u : 0u) |
+		(gmt->atEndOfPath ? 0x0002u : 0u) |
+		(gmt->wantRepath ? 0x0004u : 0u) |
+		(gmt->reversing ? 0x0008u : 0u) |
+		(gmt->idling ? 0x0010u : 0u) |
+		(gmt->useRawMovement ? 0x0020u : 0u) |
+		(gmt->pathingFailed ? 0x0040u : 0u) |
+		(gmt->pathingArrived ? 0x0080u : 0u) |
+		(gmt->positionStuck ? 0x0100u : 0u) |
+		(gmt->avoidingUnits ? 0x0200u : 0u)
+	);
+	const float3& cwp = gmt->currWayPoint;
+	const float3& nwp = gmt->nextWayPoint;
+
+	uint8_t rec[64];
+	PutI32(rec, frame);
+	PutI32(rec + 4, static_cast<int32_t>(u->id));
+	PutU32(rec + 8, static_cast<uint32_t>(gmt->pathID));
+	PutU32(rec + 12, static_cast<uint32_t>(gmt->nextPathId));
+	PutF32(rec + 16, gmt->turnSpeed);
+	PutF32(rec + 20, gmt->deltaSpeed);
+	PutF32(rec + 24, gmt->terrainSpeedMod);
+	PutF32(rec + 28, gmt->wantedSpeed);
+	PutF32(rec + 32, gmt->currentSpeed);
+	PutI16(rec + 36, static_cast<int16_t>(gmt->wantedHeading));
+	PutU16(rec + 38, flags);
+	PutU32(rec + 40, static_cast<uint32_t>(gmt->numIdlingUpdates));
+	PutU32(rec + 44, static_cast<uint32_t>(gmt->numIdlingSlowUpdates));
+	PutF32(rec + 48, cwp.x);
+	PutF32(rec + 52, cwp.z);
+	PutF32(rec + 56, nwp.x);
+	PutF32(rec + 60, nwp.z);
+	std::fwrite(rec, 1, sizeof(rec), s.gmtFp);
+}
+
+static void WriteAirMove(TraceFiles& s, int frame, const CUnit* u)
+{
+	const auto* strafe = dynamic_cast<const CStrafeAirMoveType*>(u->moveType);
+	const auto* hover = (strafe == nullptr) ? dynamic_cast<const CHoverAirMoveType*>(u->moveType) : nullptr;
+	if (strafe == nullptr && hover == nullptr)
+		return;
+	const AAirMoveType* air = (strafe != nullptr) ? static_cast<const AAirMoveType*>(strafe) : static_cast<const AAirMoveType*>(hover);
+
+	uint16_t flags = static_cast<uint16_t>(
+		(air->collide ? 0x0001u : 0u) |
+		(air->autoLand ? 0x0002u : 0u) |
+		(air->dontLand ? 0x0004u : 0u) |
+		(air->useSmoothMesh ? 0x0008u : 0u) |
+		(air->canSubmerge ? 0x0010u : 0u) |
+		(air->floatOnWater ? 0x0020u : 0u)
+	);
+
+	uint8_t rec[TraceFiles::AIR_RECORD];
+	std::memset(rec, 0, sizeof(rec));
+	PutI32(rec, frame);
+	PutI32(rec + 4, static_cast<int32_t>(u->id));
+	PutU8(rec + 8, (strafe != nullptr) ? 1u : 2u);
+	PutU8(rec + 9, static_cast<uint8_t>(air->aircraftState));
+	PutU8(rec + 10, static_cast<uint8_t>(air->collisionState));
+	PutI32(rec + 16, (air->lastCollidee != nullptr) ? static_cast<int32_t>(air->lastCollidee->id) : -1);
+	PutF3(rec + 20, air->oldGoalPos);
+	PutF3(rec + 32, air->reservedLandingPos);
+	PutF32(rec + 44, air->landRadiusSq);
+	PutF32(rec + 48, air->orgWantedHeight);
+
+	if (strafe != nullptr) {
+		flags |= static_cast<uint16_t>(
+			(strafe->loopbackAttack ? 0x0040u : 0u) |
+			(strafe->isFighter ? 0x0080u : 0u)
+		);
+		PutI32(rec + 52, strafe->maneuverBlockTime);
+		PutI32(rec + 56, strafe->maneuverState);
+		PutI32(rec + 60, strafe->maneuverSubState);
+		PutF32(rec + 64, strafe->lastRudderPos[0]);
+		PutF32(rec + 68, strafe->lastRudderPos[1]);
+		PutF32(rec + 72, strafe->lastElevatorPos[0]);
+		PutF32(rec + 76, strafe->lastElevatorPos[1]);
+		PutF32(rec + 80, strafe->lastAileronPos[0]);
+		PutF32(rec + 84, strafe->lastAileronPos[1]);
+		PutF32(rec + 88, strafe->crashAileron);
+		PutF32(rec + 92, strafe->crashElevator);
+		PutF32(rec + 96, strafe->crashRudder);
+		PutF32(rec + 100, strafe->wingDrag);
+		PutF32(rec + 104, strafe->wingAngle);
+		PutF32(rec + 108, strafe->invDrag);
+		PutF32(rec + 112, strafe->frontToSpeed);
+		PutF32(rec + 116, strafe->speedToFront);
+		PutF32(rec + 120, strafe->attackSafetyDistance);
+	} else {
+		flags |= static_cast<uint16_t>(
+			(hover->wantToStop ? 0x0100u : 0u) |
+			(hover->forceHeading ? 0x0200u : 0u) |
+			(hover->airStrafe ? 0x0400u : 0u) |
+			(hover->bankingAllowed ? 0x0800u : 0u)
+		);
+		PutI16(rec + 14, hover->wantedHeading);
+		PutF3(rec + 52, hover->wantedSpeed);
+		PutF3(rec + 64, hover->deltaSpeed);
+		PutF3(rec + 76, hover->circlingPos);
+		PutF3(rec + 88, hover->randomWind);
+		PutI16(rec + 100, hover->forcedHeading);
+		PutI32(rec + 104, hover->waitCounter);
+		PutI32(rec + 108, hover->lastMoveRate);
+		PutF32(rec + 112, hover->maxTurnAngle);
+		PutF32(rec + 116, hover->turnRate);
+		PutF32(rec + 120, hover->maxDrift);
+		PutF32(rec + 124, hover->goalDistance);
+	}
+	PutU16(rec + 12, flags);
+	std::fwrite(rec, 1, sizeof(rec), s.airFp);
+}
+
+static uint32_t WriteWeapons(TraceFiles& s, int frame, const CUnit* u)
+{
+	const std::vector<CWeapon*>& weapons = u->weapons;
+	if (weapons.empty())
+		return 0;
+	if (u->id >= s.wpnCache.size())
+		s.wpnCache.resize(static_cast<size_t>(u->id) + 1u);
+	TraceFiles::WeaponCache& cache = s.wpnCache[u->id];
+	const bool continuous = (cache.lastFrame == frame - 1) && (cache.slots.size() == weapons.size());
+	if (!continuous)
+		cache.slots.assign(weapons.size(), std::array<uint8_t, TraceFiles::WPN_RECORD>{});
+	cache.lastFrame = frame;
+
+	uint8_t rec[TraceFiles::WPN_RECORD];
+	for (size_t i = 0; i < weapons.size(); ++i) {
+		const CWeapon* w = weapons[i];
+		if (w == nullptr)
+			continue;
+		const auto* cannon = dynamic_cast<const CCannon*>(w);
+		const auto* bomb = (cannon == nullptr) ? dynamic_cast<const CBombDropper*>(w) : nullptr;
+
+		uint16_t flags = static_cast<uint16_t>(
+			(w->angleGood ? 0x0001u : 0u) |
+			(w->avoidTarget ? 0x0002u : 0u) |
+			(w->onlyForward ? 0x0004u : 0u) |
+			(w->doTargetGroundPos ? 0x0008u : 0u) |
+			(w->fastAutoRetargeting ? 0x0010u : 0u)
+		);
+
+		std::memset(rec, 0, sizeof(rec));
+		PutU8(rec, 0x01u);
+		PutU8(rec + 1, (cannon != nullptr) ? 1u : ((bomb != nullptr) ? 2u : 0u));
+		PutU8(rec + 2, static_cast<uint8_t>(i));
+		PutI32(rec + 4, frame);
+		PutI32(rec + 8, static_cast<int32_t>(u->id));
+		PutU16(rec + 14, static_cast<uint16_t>((w->weaponDef != nullptr) ? w->weaponDef->id : 0));
+		PutF3(rec + 16, w->wantedDir);
+		PutF3(rec + 28, w->lastRequestedDir);
+		PutF3(rec + 40, w->errorVector);
+		PutF3(rec + 52, w->errorVectorAdd);
+		PutF3(rec + 64, w->currentTargetPos);
+		PutF32(rec + 76, w->predictSpeedMod);
+		PutI32(rec + 80, w->lastAimedFrame);
+		PutI32(rec + 84, w->lastTargetRetry);
+		PutI32(rec + 88, w->reloadStatus);
+		PutI32(rec + 92, w->salvoLeft);
+		if (cannon != nullptr) {
+			flags |= static_cast<uint16_t>(cannon->highTrajectory ? 0x0020u : 0u);
+			PutF3(rec + 96, cannon->lastTargetVec);
+			PutF3(rec + 108, cannon->lastLaunchDir);
+			PutF32(rec + 120, cannon->rangeBoostFactor);
+			PutF32(rec + 124, cannon->gravity);
+		} else if (bomb != nullptr) {
+			flags |= static_cast<uint16_t>(bomb->dropTorpedoes ? 0x0080u : 0u);
+			PutF32(rec + 96, bomb->tracking);
+			PutF32(rec + 100, bomb->torpMoveRange);
+		}
+		PutU16(rec + 12, flags);
+
+		std::array<uint8_t, TraceFiles::WPN_RECORD>& last = cache.slots[i];
+		const bool same = continuous && std::memcmp(rec + 12, last.data() + 12, TraceFiles::WPN_RECORD - 12) == 0;
+		std::memcpy(last.data(), rec, TraceFiles::WPN_RECORD);
+		if (same)
+			continue;
+		if (!continuous)
+			PutU16(rec + 12, static_cast<uint16_t>(flags | 0x0040u));
+		std::fwrite(rec, 1, sizeof(rec), s.wpnFp);
+	}
+	return static_cast<uint32_t>(weapons.size());
+}
+
+};
+
 void OnSimFrameEnd()
 {
 	TraceFiles& s = State();
-	if (s.gmtFp == nullptr || gs == nullptr)
+	if (gs == nullptr)
 		return;
 	const int frame = gs->frameNum;
-	if (!s.gmtWin.Contains(frame))
+	const bool doGmt = (s.gmtFp != nullptr) && s.gmtWin.Contains(frame);
+	const bool doAir = (s.airFp != nullptr) && s.airWin.Contains(frame);
+	const bool doWpn = (s.wpnFp != nullptr) && s.wpnWin.Contains(frame);
+	if (!doGmt && !doAir && !doWpn)
 		return;
 
-	const std::vector<CUnit*>& activeUnits = unitHandler.GetActiveUnits();
-	uint8_t rec[64];
-	for (const CUnit* u : activeUnits) {
-		const auto* gmt = dynamic_cast<const CGroundMoveType*>(u->moveType);
-		if (gmt == nullptr)
-			continue;
-		const uint16_t flags = static_cast<uint16_t>(
-			(gmt->atGoal ? 0x0001u : 0u) |
-			(gmt->atEndOfPath ? 0x0002u : 0u) |
-			(gmt->wantRepath ? 0x0004u : 0u) |
-			(gmt->reversing ? 0x0008u : 0u) |
-			(gmt->idling ? 0x0010u : 0u) |
-			(gmt->useRawMovement ? 0x0020u : 0u) |
-			(gmt->pathingFailed ? 0x0040u : 0u) |
-			(gmt->pathingArrived ? 0x0080u : 0u) |
-			(gmt->positionStuck ? 0x0100u : 0u) |
-			(gmt->avoidingUnits ? 0x0200u : 0u)
-		);
-		const float3& cwp = gmt->currWayPoint;
-		const float3& nwp = gmt->nextWayPoint;
+	uint32_t slotsSeen = 0;
+	for (const CUnit* u : unitHandler.GetActiveUnits()) {
+		if (doGmt)
+			Access::WriteGroundMove(s, frame, u);
+		if (doAir)
+			Access::WriteAirMove(s, frame, u);
+		if (doWpn)
+			slotsSeen += Access::WriteWeapons(s, frame, u);
+	}
 
-		PutI32(rec, frame);
-		PutI32(rec + 4, static_cast<int32_t>(u->id));
-		PutU32(rec + 8, static_cast<uint32_t>(gmt->pathID));
-		PutU32(rec + 12, static_cast<uint32_t>(gmt->nextPathId));
-		PutF32(rec + 16, gmt->turnSpeed);
-		PutF32(rec + 20, gmt->deltaSpeed);
-		PutF32(rec + 24, gmt->terrainSpeedMod);
-		PutF32(rec + 28, gmt->wantedSpeed);
-		PutF32(rec + 32, gmt->currentSpeed);
-		PutI16(rec + 36, static_cast<int16_t>(gmt->wantedHeading));
-		PutU16(rec + 38, flags);
-		PutU32(rec + 40, static_cast<uint32_t>(gmt->numIdlingUpdates));
-		PutU32(rec + 44, static_cast<uint32_t>(gmt->numIdlingSlowUpdates));
-		PutF32(rec + 48, cwp.x);
-		PutF32(rec + 52, cwp.z);
-		PutF32(rec + 56, nwp.x);
-		PutF32(rec + 60, nwp.z);
-		std::fwrite(rec, 1, sizeof(rec), s.gmtFp);
+	if (doWpn) {
+		uint8_t mark[9];
+		PutU8(mark, 0x04u);
+		PutI32(mark + 1, frame);
+		PutU32(mark + 5, slotsSeen);
+		std::fwrite(mark, 1, sizeof(mark), s.wpnFp);
 	}
 }
 

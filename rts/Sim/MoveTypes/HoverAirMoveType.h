@@ -7,9 +7,12 @@
 
 struct float4;
 
+namespace ReadOnlyTrace { struct Access; }
+
 class CHoverAirMoveType: public AAirMoveType
 {
 	CR_DECLARE_DERIVED(CHoverAirMoveType)
+	friend struct ReadOnlyTrace::Access;
 public:
 	CHoverAirMoveType(CUnit* owner);
 

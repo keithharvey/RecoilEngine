@@ -10,9 +10,12 @@
  * Do not create an instance of this class.
  * Use either CHoverAirMoveType or CStrafeAirMoveType instead.
  */
+namespace ReadOnlyTrace { struct Access; }
+
 class AAirMoveType : public AMoveType
 {
 	CR_DECLARE(AAirMoveType)
+	friend struct ReadOnlyTrace::Access;
 public:
 	typedef float(*GetGroundHeightFunc)(float, float);
 	typedef void(*EmitCrashTrailFunc)(CUnit*, unsigned int);

@@ -14,12 +14,12 @@ struct UnitDef;
 struct MoveDef;
 class CSolidObject;
 
-namespace ReadOnlyTrace { void OnSimFrameEnd(); }
+namespace ReadOnlyTrace { struct Access; }
 
 class CGroundMoveType : public AMoveType
 {
 	CR_DECLARE_DERIVED(CGroundMoveType)
-	friend void ReadOnlyTrace::OnSimFrameEnd();
+	friend struct ReadOnlyTrace::Access;
 
 public:
 	CGroundMoveType(CUnit* owner);

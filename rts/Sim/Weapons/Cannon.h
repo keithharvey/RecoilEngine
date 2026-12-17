@@ -6,9 +6,12 @@
 #include "Weapon.h"
 #include "System/type2.h"
 
+namespace ReadOnlyTrace { struct Access; }
+
 class CCannon: public CWeapon
 {
 	CR_DECLARE_DERIVED(CCannon)
+	friend struct ReadOnlyTrace::Access;
 
 protected:
 	/// cached input for GetWantedDir

@@ -10,9 +10,12 @@ struct float4;
 /**
  * Air movement type definition
  */
+namespace ReadOnlyTrace { struct Access; }
+
 class CStrafeAirMoveType: public AAirMoveType
 {
 	CR_DECLARE_DERIVED(CStrafeAirMoveType)
+	friend struct ReadOnlyTrace::Access;
 	CR_DECLARE_SUB(DrawLine)
 
 public:

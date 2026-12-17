@@ -5,9 +5,12 @@
 
 #include "Weapon.h"
 
+namespace ReadOnlyTrace { struct Access; }
+
 class CBombDropper: public CWeapon
 {
 	CR_DECLARE_DERIVED(CBombDropper)
+	friend struct ReadOnlyTrace::Access;
 public:
 	CBombDropper(CUnit* owner = nullptr, const WeaponDef* def = nullptr, bool useTorps = false);
 

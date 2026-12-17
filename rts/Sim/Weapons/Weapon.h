@@ -24,9 +24,12 @@ struct WeaponVectorsState {
 	float3 weaponDir;
 };
 
+namespace ReadOnlyTrace { struct Access; }
+
 class CWeapon : public CObject
 {
 	CR_DECLARE_DERIVED(CWeapon)
+	friend struct ReadOnlyTrace::Access;
 
 public:
 	CWeapon(CUnit* owner = nullptr, const WeaponDef* def = nullptr);

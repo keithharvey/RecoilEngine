@@ -22,6 +22,7 @@
 #include "System/Log/ILog.h"
 #include "System/SpringHash.h"
 #include "System/SafeUtil.h"
+#include "System/Sync/ReadOnlyTrace.h"
 #include "System/TimeProfiler.h"
 #include "System/XSimdOps.hpp"
 #include "Game/GlobalUnsynced.h"
@@ -541,6 +542,7 @@ void CReadMap::UpdateHeightMapSynced(const SRectangle& hgtMapRect)
 	if (initialize) {
 		unsyncedHeightMapUpdates.push_back(cornerRect);
 	} else {
+		ReadOnlyTrace::OnHeightMapSynced(cornerRect.x1, cornerRect.z1, cornerRect.x2, cornerRect.z2);
 		#ifdef USE_HEIGHTMAP_DIGESTS
 		// convert heightmap rectangle to LOS-map space
 		const       int2 losMapSize = losHandler->los.size;
